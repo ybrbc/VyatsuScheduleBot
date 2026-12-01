@@ -6,7 +6,6 @@ active group and processes it (download → parse → diff → save → notify).
 Intervals:
   Daytime (06:00-21:00) — check each group every 120 min
   Nighttime             — check each group every 60 min
-
 With 30 groups and a 2-minute stagger interval:
   Night: 30 × 2 min = 60 min per full cycle  ✓
   Day:   each group waits 120 min → one check every ~4 min on average ✓
@@ -16,18 +15,19 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 from telegram import Bot
-
 from config import SECRETS
 from database.connection import get_session
 from database.models import Group
 from models.domain import ScheduleChange
 from repositories import group_repository as gr
 from repositories import schedule_repository as sr
+from services import catalog_sync
 from services.diff_service import calculate_diff, tag_lessons_with_date
+from services.group_catalog import PublishedPeriod
 from services.downloader import download_pdf
 from services.notification_service import notify_group_users
 from services.parser import parse_pdf, validate_schedule
@@ -37,7 +37,6 @@ from utils.date_utils import (
 )
 from utils.hashing import file_md5
 from utils.user_utils import notify_admin
-
 logger = logging.getLogger(__name__)
 
 _ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -56,7 +55,6 @@ class UpdateStats:
     errors: int = 0
     skipped: int = 0
     started_at: datetime = field(default_factory=datetime.now)
-
     def summary(self) -> str:
         elapsed = int((datetime.now() - self.started_at).total_seconds())
         return (
@@ -74,8 +72,6 @@ def last_update_time() -> Optional[datetime]:
 
 def is_running() -> bool:
     return _update_lock.locked()
-
-
 # ---------------------------------------------------------------------------
 # Staggered single-group trigger (called by the recurring job)
 # ---------------------------------------------------------------------------
@@ -87,14 +83,12 @@ async def run_next_group(bot: Optional[Bot] = None) -> Optional[UpdateStats]:
     Returns None if no group is due.
     """
     global _last_update
-
     async with _update_lock:
         with get_session() as session:
             group = gr.get_next_due(session)
 
         if group is None:
             return None
-
         stats = UpdateStats()
         try:
             await _update_group(bot, group, stats)
@@ -110,10 +104,7 @@ async def run_next_group(bot: Optional[Bot] = None) -> Optional[UpdateStats]:
             with get_session() as session:
                 gr.update_last_check(session, group.id)
             _last_update = datetime.now()
-
     return stats
-
-
 # ---------------------------------------------------------------------------
 # Force-update all groups (for /update admin command)
 # ---------------------------------------------------------------------------
@@ -121,12 +112,10 @@ async def run_next_group(bot: Optional[Bot] = None) -> Optional[UpdateStats]:
 async def run_update(bot: Optional[Bot] = None) -> UpdateStats:
     """Force-check all active groups immediately (used by /update command)."""
     global _last_update
-
     async with _update_lock:
         stats = UpdateStats()
         with get_session() as session:
             groups = gr.get_active(session)
-
         for group in groups:
             try:
                 await _update_group(bot, group, stats)
@@ -141,16 +130,31 @@ async def run_update(bot: Optional[Bot] = None) -> UpdateStats:
             finally:
                 with get_session() as session:
                     gr.update_last_check(session, group.id)
-
         _last_update = datetime.now()
 
     return stats
+# ---------------------------------------------------------------------------
+# Full discovery and update (manual or daily)
+# ---------------------------------------------------------------------------
 
+async def run_catalog_update(
+    bot: Optional[Bot] = None, *, full_history: bool = True,
+    progress=None, wait: bool = False,
+) -> Optional[catalog_sync.CatalogReport]:
+    """Refresh the official catalog under the same lock as normal updates."""
+    global _last_update
+    if not wait and _update_lock.locked():
+        return None
+    async with _update_lock:
+        report = await catalog_sync.run(
+            bot, _update_period, full_history=full_history, progress=progress,
+        )
+        _last_update = datetime.now()
+        return report
 
 # ---------------------------------------------------------------------------
 # Per-group update
 # ---------------------------------------------------------------------------
-
 async def _update_group(
     bot: Optional[Bot], group: Group, stats: UpdateStats
 ) -> None:
@@ -165,41 +169,50 @@ async def _update_group(
         elif isinstance(result, list):
             stats.changed += len(result)
 
-
 async def _update_period(
-    bot: Optional[Bot], group: Group, p_start, p_end
+    bot: Optional[Bot], group: Group, p_start, p_end, *,
+    published: Optional[PublishedPeriod] = None,
 ) -> Optional[list[ScheduleChange]]:
-    semester = get_semester(p_start)
+    semester = published.semester if published else get_semester(p_start)
     filename = build_pdf_filename(group.external_id, semester, p_start, p_end)
-    url = BASE_URL + filename
+    url = published.url if published else BASE_URL + filename
     save_path = os.path.join(STORAGE_DIR, filename)
     os.makedirs(STORAGE_DIR, exist_ok=True)
 
     downloaded = await asyncio.to_thread(download_pdf, url, save_path)
     if not downloaded:
+        if published:
+            raise RuntimeError("Не удалось скачать опубликованный PDF")
         return None
-
     new_hash = await asyncio.to_thread(file_md5, save_path)
     with get_session() as session:
         old_hash = sr.get_hash(session, group.id, p_start, p_end)
+        if published and old_hash == new_hash:
+            if sr.get_period(session, group.id, p_start, p_end) is None:
+                old_hash = None
 
     if old_hash == new_hash:
         return None
 
     logger.info("Hash changed: %s %s–%s", group.external_id, p_start, p_end)
-
     schedule = await asyncio.to_thread(
         parse_pdf, save_path, group.external_id, p_start, p_end
     )
     if schedule is None:
+        if published:
+            raise ValueError("Не удалось распарсить PDF или в нём нет занятий")
         _warn(bot, group.external_id, p_start, p_end, "Не удалось распарсить PDF")
         return None
 
     ok, reason = validate_schedule(schedule)
     if not ok:
+        if published:
+            raise ValueError(f"Расписание не прошло проверку: {reason}")
         _warn(bot, group.external_id, p_start, p_end,
               f"Подозрительное расписание: {reason}. БД не изменена.")
         return None
+    if published:
+        schedule.semester = published.semester
 
     def _load_old():
         with get_session() as s:
@@ -214,7 +227,6 @@ async def _update_period(
             sr.upsert_hash(s, group.id, p_start, p_end, new_hash)
 
     await asyncio.to_thread(_save)
-
     if is_first:
         logger.info("First save for %s — no diff sent", group.external_id)
         return []
@@ -223,11 +235,10 @@ async def _update_period(
         tag_lessons_with_date(old_days),
         tag_lessons_with_date(schedule.days),
     )
-    if changes and bot:
+    if changes and bot and (published is None or p_end >= date.today()):
         await notify_group_users(bot, group.id, changes)
 
     return changes
-
 
 def _warn(bot, ext_id, p_start, p_end, reason: str) -> None:
     if not bot or not ADMIN_CHAT_ID:

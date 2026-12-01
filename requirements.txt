@@ -5,3 +5,4 @@ psycopg2-binary~=2.9
 camelot-py~=1.0.9
 opencv-python-headless~=4.9
 requests~=2.31
+beautifulsoup4~=4.12

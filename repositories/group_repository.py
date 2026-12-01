@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 from database.models import Group
 
 logger = logging.getLogger(__name__)
-
 # Daytime (6-21): check every 120 min. Night: every 60 min.
 DAY_INTERVAL_SEC = 7200
 NIGHT_INTERVAL_SEC = 3600
@@ -27,7 +26,6 @@ def get_all(session: Session) -> list[Group]:
 def get_active(session: Session) -> list[Group]:
     return session.query(Group).filter(Group.is_active.is_(True)).all()
 
-
 def get_by_external_id(session: Session, external_id: str) -> Optional[Group]:
     return session.query(Group).filter(Group.external_id == external_id).first()
 
@@ -35,31 +33,32 @@ def get_by_external_id(session: Session, external_id: str) -> Optional[Group]:
 def get_by_id(session: Session, group_id: int) -> Optional[Group]:
     return session.query(Group).filter(Group.id == group_id).first()
 
-
 def get_next_due(session: Session) -> Optional[Group]:
     """Return the active group most overdue for a schedule check, or None."""
     now = datetime.now()
     interval = _target_interval(now)
-    groups = get_active(session)
+    groups = (
+        session.query(Group, Group.users.any().label("has_users"))
+        .filter(Group.is_active.is_(True)).all()
+    )
     if not groups:
         return None
 
     best: Optional[Group] = None
-    best_overdue: float = 0.0
-
-    for g in groups:
+    best_priority = (-1, 0.0)
+    for g, has_users in groups:
         if g.last_check_at is None:
             overdue = float("inf")
         else:
             elapsed = (now - g.last_check_at).total_seconds()
             overdue = elapsed - interval
 
-        if overdue >= 0 and overdue > best_overdue:
-            best_overdue = overdue
+        priority = (int(has_users), overdue)
+        if overdue >= 0 and priority > best_priority:
+            best_priority = priority
             best = g
 
     return best
-
 
 def update_last_check(session: Session, group_id: int) -> None:
     g = session.query(Group).filter(Group.id == group_id).first()
@@ -74,16 +73,41 @@ def upsert_from_config(session: Session, groups_config: list[dict]) -> list[Grou
         ext_id = str(cfg["id"])
         name = cfg.get("name", ext_id)
         active = bool(cfg.get("active", True))
-
         grp = get_by_external_id(session, ext_id)
         if grp is None:
             grp = Group(external_id=ext_id, name=name, is_active=active)
             session.add(grp)
             logger.info("Created group %s (%s)", ext_id, name)
         else:
-            grp.name = name
+            # A numeric seed from secrets.json must not erase the official name.
+            if name != ext_id or not grp.name:
+                grp.name = name
             grp.is_active = active
         result.append(grp)
 
     session.flush()
     return result
+
+
+
+def upsert_from_catalog(
+    session: Session, names: dict[str, str],
+) -> tuple[list[Group], int, int]:
+    """Insert discovered IDs and refresh names without touching users or flags."""
+    existing = {g.external_id: g for g in get_all(session)}
+    result = []
+    added = renamed = 0
+    for external_id, name in names.items():
+        group = existing.get(external_id)
+        if group is None:
+            group = Group(external_id=external_id, name=name, is_active=True)
+            session.add(group)
+            added += 1
+        elif group.name != name:
+            group.name = name
+            renamed += 1
+        result.append(group)
+    session.flush()
+    subscribed = {row[0] for row in session.query(Group.id).filter(Group.users.any()).all()}
+    result.sort(key=lambda g: (g.id not in subscribed, (g.name or g.external_id).casefold(), g.id))
+    return result, added, renamed
