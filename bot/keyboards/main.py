@@ -7,12 +7,20 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMa
 from utils.formatter import DISPLAY_MODE_LABELS, DIFF_DISPLAY_MODE_LABELS
 
 
-def main_kb() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        [["📅 Сегодня", "➡️ Завтра"], ["🗓 Неделя", "📖 2 недели"], ["🗒 Следующая неделя"]],
-        resize_keyboard=True, is_persistent=True,
-    )
+def main_kb(admin: bool = False) -> ReplyKeyboardMarkup:
+    rows = [
+        ["📅 Сегодня", "➡️ Завтра"],
+        ["🗓 Неделя", "📖 2 недели"],
+        ["🗒 Следующая неделя"]
+    ]
+    if admin:
+        rows.append(["🔄 Обновить все группы"])
 
+    return ReplyKeyboardMarkup(
+        rows,
+        resize_keyboard=True,
+        is_persistent=False
+    )
 
 def start_hub_kb(has_group: bool, group_name: Optional[str] = None) -> InlineKeyboardMarkup:
     if not has_group:
@@ -27,16 +35,31 @@ def start_hub_kb(has_group: bool, group_name: Optional[str] = None) -> InlineKey
         [InlineKeyboardButton("⚙️ Настройки", callback_data="st:home")],
     ])
 
+GROUPS_PAGE_SIZE = 20
 
-def group_selection_kb(groups: list, back_cb: str = "st:home") -> InlineKeyboardMarkup:
+
+def group_selection_kb(
+    groups: list, back_cb: str = "st:home", page: int = 0,
+) -> InlineKeyboardMarkup:
+    groups = sorted(groups, key=lambda g: ((g.name or g.external_id).casefold(), g.external_id))
+    page_count = max(1, (len(groups) + GROUPS_PAGE_SIZE - 1) // GROUPS_PAGE_SIZE)
+    page = max(0, min(page, page_count - 1))
+    offset = page * GROUPS_PAGE_SIZE
     buttons = [
         [InlineKeyboardButton(g.name or g.external_id,
                               callback_data=f"grp:{g.external_id}:{back_cb}")]
-        for g in groups
+        for g in groups[offset:offset + GROUPS_PAGE_SIZE]
     ]
+    if page_count > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("←", callback_data=f"gp:{page - 1}:{back_cb}"))
+        nav.append(InlineKeyboardButton(f"{page + 1}/{page_count}", callback_data="gp:noop"))
+        if page + 1 < page_count:
+            nav.append(InlineKeyboardButton("→", callback_data=f"gp:{page + 1}:{back_cb}"))
+        buttons.append(nav)
     buttons.append([InlineKeyboardButton("← Назад", callback_data=back_cb)])
     return InlineKeyboardMarkup(buttons)
-
 
 def settings_kb(user) -> InlineKeyboardMarkup:
     sg = user.subgroup
@@ -48,12 +71,10 @@ def settings_kb(user) -> InlineKeyboardMarkup:
     dm_label = f"🎨 Вид подгр.: {dm_short.get(dm, dm)}"
 
     notif_label = "🔔 Изм.: ВКЛ" if user.change_notifications else "🔕 Изм.: ВЫКЛ"
-
     ddm = user.diff_display_mode or "hide"
     ddm_short = {"hide": "Скрыть", "inline_strikethrough": "Зачерк.",
                  "inline_spoiler": "Спойлер", "separate": "Отдельно"}
     ddm_label = f"📢 Изм.подгр.: {ddm_short.get(ddm, ddm)}"
-
     daily_label = (
         f"⏰ Ежедн.: {user.daily_time.strftime('%H:%M')}"
         if user.daily_notifications and user.daily_time else "⏰ Ежедн.: Выкл"
@@ -61,7 +82,6 @@ def settings_kb(user) -> InlineKeyboardMarkup:
     # Show which day the notification sends for
     daily_day = "завтра" if getattr(user, "daily_send_tomorrow", False) else "сегодня"
     daily_day_label = f"📅 Отправлять: на {daily_day}"
-
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(sg_label,    callback_data="st:subgroup"),
          InlineKeyboardButton(dm_label,    callback_data="st:display")],
@@ -75,7 +95,6 @@ def settings_kb(user) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("← Назад",             callback_data="start:hub")],
     ])
 
-
 def subgroup_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("01 подгруппа", callback_data="st:set_sg:01"),
@@ -84,7 +103,6 @@ def subgroup_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("← Назад", callback_data="st:home")],
     ])
 
-
 def display_mode_kb() -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton(label, callback_data=f"st:set_dm:{key}")]
@@ -92,7 +110,6 @@ def display_mode_kb() -> InlineKeyboardMarkup:
     ]
     rows.append([InlineKeyboardButton("← Назад", callback_data="st:home")])
     return InlineKeyboardMarkup(rows)
-
 
 def diff_display_mode_kb() -> InlineKeyboardMarkup:
     rows = [
@@ -106,7 +123,6 @@ def diff_display_mode_kb() -> InlineKeyboardMarkup:
 _PRESET_TIMES = ["06:00", "07:00", "08:00", "09:00", "10:00",
                  "17:00", "18:00", "19:00", "20:00", "21:00"]
 
-
 def daily_time_kb(send_tomorrow: bool = False) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     row: list[InlineKeyboardButton] = []
@@ -116,7 +132,6 @@ def daily_time_kb(send_tomorrow: bool = False) -> InlineKeyboardMarkup:
             rows.append(row); row = []
     if row:
         rows.append(row)
-
     # Toggle: which day to send
     day_label = "📅 Для: Завтра" if send_tomorrow else "📅 Для: Сегодня"
     rows.append([InlineKeyboardButton(
