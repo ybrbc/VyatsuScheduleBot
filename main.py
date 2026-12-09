@@ -12,7 +12,7 @@ from telegram.ext import (
 from config import SECRETS
 from database.connection import init_db, get_session
 from repositories import group_repository as gr
-from bot.handlers.admin import cmd_ping, cmd_update, cmd_update_all, cmd_groups_status, cb_catalog_update
+from bot.handlers.admin import cmd_ping, cmd_update, cmd_update_all, cb_catalog_update
 from bot.handlers.schedule import (
     cmd_start, cb_group_selected, cb_group_page, cmd_group, cb_view, cb_start_hub,
     handle_today, handle_tomorrow, handle_week, handle_two_weeks, handle_next_weeks
@@ -96,7 +96,6 @@ async def _setup_commands(app: Application) -> None:
         BotCommand("ping", "Статус бота"),
         BotCommand("update", "Принудительно обновить расписание"),
         BotCommand("update_all", "Импорт всех групп и расписания"),
-        BotCommand("groups_status", "Последний отчёт по группам"),
     ]
 
     # Меню для всех пользователей
@@ -127,7 +126,6 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("ping",      cmd_ping))
     app.add_handler(CommandHandler("update",    cmd_update, block=False))
     app.add_handler(CommandHandler("update_all", cmd_update_all))
-    app.add_handler(CommandHandler("groups_status", cmd_groups_status))
     app.add_handler(CommandHandler("group", cmd_group))
     # ReplyKeyboard text buttons
     app.add_handler(MessageHandler(filters.Regex("^📅 Сегодня$"),  handle_today))

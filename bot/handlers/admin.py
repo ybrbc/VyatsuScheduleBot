@@ -157,19 +157,3 @@ async def _run_catalog_import(msg, bot, mode: str) -> None:
         document=InputFile(report.csv_bytes(), filename=f"groups_{report.academic_year}.csv"),
     )
 
-
-async def cmd_groups_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_user or not is_admin(update.effective_user.id):
-        await update.effective_message.reply_text("⛔ Нет доступа.")
-        return
-    report = await asyncio.to_thread(catalog_sync.last_report)
-    if report is None:
-        await update.effective_message.reply_text("Отчётов пока нет. Используйте /update_all.")
-        return
-    summary, content = report
-    if su.is_running():
-        summary = "⏳ Сейчас выполняется обновление. Последний сохранённый отчёт:\n\n" + summary
-    await update.effective_message.reply_text(summary)
-    await update.effective_message.reply_document(
-        document=InputFile(content, filename="groups_last.csv"),
-    )
