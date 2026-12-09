@@ -12,7 +12,7 @@ from telegram.ext import (
 from config import SECRETS
 from database.connection import init_db, get_session
 from repositories import group_repository as gr
-from bot.handlers.admin import cmd_ping, cmd_update, cmd_update_all, cmd_groups_status
+from bot.handlers.admin import cmd_ping, cmd_update, cmd_update_all, cmd_groups_status, cb_catalog_update
 from bot.handlers.schedule import (
     cmd_start, cb_group_selected, cb_group_page, cmd_group, cb_view, cb_start_hub,
     handle_today, handle_tomorrow, handle_week, handle_two_weeks, handle_next_weeks
@@ -126,7 +126,7 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("progress",  handle_progress))
     app.add_handler(CommandHandler("ping",      cmd_ping))
     app.add_handler(CommandHandler("update",    cmd_update, block=False))
-    app.add_handler(CommandHandler("update_all", cmd_update_all, block=False))
+    app.add_handler(CommandHandler("update_all", cmd_update_all))
     app.add_handler(CommandHandler("groups_status", cmd_groups_status))
     app.add_handler(CommandHandler("group", cmd_group))
     # ReplyKeyboard text buttons
@@ -136,10 +136,11 @@ def build_app() -> Application:
     app.add_handler(MessageHandler(filters.Regex("^📖 2 недели$"), handle_two_weeks))
     app.add_handler(MessageHandler(filters.Regex("^🗒 Следующая неделя$"), handle_next_weeks))
     app.add_handler(MessageHandler(filters.Regex("^📊 Прогресс$"), handle_progress))
-    app.add_handler(MessageHandler(filters.Regex("^🔄 Обновить все группы$"), cmd_update_all, block=False))
+    app.add_handler(MessageHandler(filters.Regex("^🔄 Обновить все группы$"), cmd_update_all))
     # Free-text input (custom daily time)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_custom_time_input))
     # Inline callbacks — order matters: more specific patterns first
+    app.add_handler(CallbackQueryHandler(cb_catalog_update, pattern=r"^catalog:"))
     app.add_handler(CallbackQueryHandler(cb_view,           pattern=r"^view:"))
     app.add_handler(CallbackQueryHandler(cb_group_selected, pattern=r"^grp:"))
     app.add_handler(CallbackQueryHandler(cb_group_page, pattern=r"^gp:(?:noop|\d+:(?:start:hub|st:home))$"))

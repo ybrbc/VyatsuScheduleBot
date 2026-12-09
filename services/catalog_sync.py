@@ -21,6 +21,25 @@ REPORT_DIR = Path(__file__).resolve().parent.parent / "storage" / "group_catalog
 LAST_REPORT = REPORT_DIR / "last_report.json"
 REQUEST_PAUSE = 0.5
 
+PERIOD_MODE_LABELS = {
+    "latest": "Последний опубликованный период",
+    "current": "Текущий и будущие периоды",
+    "all": "Все опубликованные периоды",
+    "smart": "Актуальные + недостающая история",
+    "catalog": "Только каталог групп (без PDF)",
+}
+
+
+def _select_periods(published: CatalogGroup, mode: str, today: date):
+    periods = sorted(published.periods, key=lambda p: (p.end < today, -p.start.toordinal()))
+    if mode == "catalog":
+        return []
+    if mode == "latest":
+        return [max(periods, key=lambda p: (p.start, p.end))] if periods else []
+    if mode == "current":
+        return [p for p in periods if p.end >= today]
+    return periods
+
 
 @dataclass
 class GroupResult:
@@ -32,6 +51,7 @@ class GroupResult:
     unchanged: int = 0
     cached: int = 0
     errors: list[str] = field(default_factory=list)
+    catalog_only: bool = False
 
     @property
     def processed(self) -> int:
@@ -39,6 +59,8 @@ class GroupResult:
 
     @property
     def status(self) -> str:
+        if not self.total and not self.catalog_only:
+            return "Нет выбранных периодов"
         if self.processed < self.total:
             return "Не завершена"
         if not self.errors:
@@ -58,6 +80,7 @@ class CatalogReport:
     full_history: bool
     started_at: datetime
     finished: bool = False
+    period_mode: str = "all"
 
     def summary(self, current: str = "") -> str:
         total = sum(g.total for g in self.groups)
@@ -66,7 +89,8 @@ class CatalogReport:
         successful = sum(g.status == "Успешно" for g in self.groups)
         partial = sum(g.status == "Частично" for g in self.groups)
         failed = sum(g.status == "Ошибка" for g in self.groups)
-        percent = processed * 100 // total if total else 0
+        no_periods = sum(g.status == "Нет выбранных периодов" for g in self.groups)
+        percent = processed * 100 // total if total else 100
         bar = "█" * (percent // 10) + "░" * (10 - percent // 10)
         elapsed = int((datetime.now() - self.started_at).total_seconds())
         title = "🔄 Импорт расписания" if not self.finished else (
@@ -77,10 +101,12 @@ class CatalogReport:
         lines = [
             title,
             f"Учебный год: {self.academic_year}",
+            f"Режим: {PERIOD_MODE_LABELS[self.period_mode]}",
             f"{bar} {percent}% ({processed}/{total} PDF)",
             f"Групп обработано: {complete}/{len(self.groups)}",
             f"Добавлено групп: {self.added}; уточнено названий: {self.renamed}",
             f"Успешно: {successful} | Частично: {partial} | Ошибка: {failed}",
+            f"Без выбранных периодов: {no_periods}",
             f"Сохранено PDF: {sum(g.saved for g in self.groups)}",
             f"Без изменений: {sum(g.unchanged for g in self.groups)}",
             f"История уже в БД: {sum(g.cached for g in self.groups)}",
@@ -123,6 +149,7 @@ def save_report(report: CatalogReport) -> None:
         "summary": (report.summary() if report.finished else
                     "⚠️ Импорт не завершён.\n" + report.summary()), "rows": report.rows(),
         "full_history": report.full_history,
+        "period_mode": report.period_mode,
         "finished": report.finished,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(LAST_REPORT)
@@ -155,32 +182,36 @@ def _mark_checked(group_id: int) -> None:
         gr.update_last_check(session, group_id)
 
 
-async def run(bot, update_period, *, full_history: bool, progress=None) -> CatalogReport:
+async def run(bot, update_period, *, full_history: bool, progress=None,
+              period_mode: Optional[str] = None) -> CatalogReport:
     """The caller holds the updater lock for the entire operation.
 
     On a full run, recheck every published PDF. On daily runs, recheck current
     and future PDFs and fill missing history without downloading saved archives.
     """
+    mode = period_mode if period_mode is not None else ("all" if full_history else "smart")
+    if mode not in PERIOD_MODE_LABELS:
+        raise ValueError(f"Unknown period mode: {mode}")
     started_at = datetime.now()
     catalog = await asyncio.to_thread(fetch_catalog)
     await asyncio.to_thread(save_snapshot, catalog, REPORT_DIR)
     groups, added, renamed = await asyncio.to_thread(_prepare, catalog)
     sources = {g.external_id: g for g in catalog.groups}
+    today = date.today()
+    selected = {g.external_id: _select_periods(g, mode, today) for g in catalog.groups}
     report = CatalogReport(
         catalog.academic_year, added, renamed, list(catalog.issues),
         [GroupResult(g.external_id, sources[g.external_id].name, g.is_active,
-                     len(sources[g.external_id].periods)) for g in groups],
-        full_history, started_at,
+                     len(selected[g.external_id]), catalog_only=mode == "catalog") for g in groups],
+        mode == "all", started_at, period_mode=mode,
     )
-    today = date.today()
     try:
         for group, result in zip(groups, report.groups):
             published = sources[group.external_id]
-            history = set() if full_history else await asyncio.to_thread(
+            history = set() if mode != "smart" else await asyncio.to_thread(
                 _known_history, group.id, published, today,
             )
-            # Current and upcoming periods first; older files after them.
-            periods = sorted(published.periods, key=lambda p: (p.end < today, -p.start.toordinal()))
+            periods = selected[group.external_id]
             for period in periods:
                 if progress:
                     await progress(report, result.name)
@@ -199,7 +230,7 @@ async def run(bot, update_period, *, full_history: bool, progress=None) -> Catal
                     logger.exception("Catalog update failed: %s %s", group.external_id, period.url)
                     result.errors.append(f"{period.start:%d.%m.%Y}–{period.end:%d.%m.%Y}: {exc}")
                 await asyncio.sleep(REQUEST_PAUSE)
-            if any(p.end >= today for p in periods):
+            if mode in ("all", "smart", "current") and any(p.end >= today for p in periods):
                 await asyncio.to_thread(_mark_checked, group.id)
         report.finished = True
     finally:

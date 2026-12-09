@@ -139,7 +139,7 @@ async def run_update(bot: Optional[Bot] = None) -> UpdateStats:
 
 async def run_catalog_update(
     bot: Optional[Bot] = None, *, full_history: bool = True,
-    progress=None, wait: bool = False,
+    progress=None, wait: bool = False, period_mode: Optional[str] = None,
 ) -> Optional[catalog_sync.CatalogReport]:
     """Refresh the official catalog under the same lock as normal updates."""
     global _last_update
@@ -148,6 +148,7 @@ async def run_catalog_update(
     async with _update_lock:
         report = await catalog_sync.run(
             bot, _update_period, full_history=full_history, progress=progress,
+            period_mode=period_mode,
         )
         _last_update = datetime.now()
         return report
