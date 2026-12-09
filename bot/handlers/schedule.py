@@ -157,7 +157,12 @@ async def cb_group_selected(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
             group = gr.get_by_external_id(s, ext_id)
             if group is None or not group.is_active:
                 return None, None
+            first_user = not gr.has_users(s, group.id)
+
             ur.set_group(s, tg_id, group.id)
+
+            if first_user:
+                group.last_check_at = None
             return group.id, group.name or group.external_id
 
     group_id, group_name = await asyncio.to_thread(_save)

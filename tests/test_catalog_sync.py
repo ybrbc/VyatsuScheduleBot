@@ -71,7 +71,9 @@ class CatalogSyncTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(report.groups), 2)
                     self.assertEqual(sum(g.total for g in report.groups), len(expected))
                     self.assertEqual([c.kwargs["published"] for c in update.await_args_list], expected)
-                    prepare.assert_called_once_with(catalog)
+                    prepare.assert_called_once_with(
+                        catalog, False, mode == "catalog"
+                    )
                     history.assert_not_called()
                     if mode in ("catalog", "latest"):
                         checked.assert_not_called()

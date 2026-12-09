@@ -81,6 +81,8 @@ class CatalogReport:
     started_at: datetime
     finished: bool = False
     period_mode: str = "all"
+    only_with_users: bool = True
+    excluded_groups: int = 0
 
     def summary(self, current: str = "") -> str:
         total = sum(g.total for g in self.groups)
@@ -113,6 +115,9 @@ class CatalogReport:
             f"Ошибок PDF: {sum(len(g.errors) for g in self.groups)}",
             f"Замечаний каталога: {len(self.issues)}",
             f"Начало: {self.started_at:%d.%m.%Y %H:%M}; прошло: {elapsed} с",
+            f"Группы: "
+            f"{'Все' if self.period_mode == 'catalog' or not self.only_with_users else 'С пользователями'}",
+            f"Исключено из обновления: {self.excluded_groups}",
         ]
         if current:
             lines.append(f"Текущая группа: {current}")
@@ -162,9 +167,30 @@ def last_report() -> Optional[tuple[str, bytes]]:
     return data["summary"], _csv_bytes(data["rows"])
 
 
-def _prepare(catalog: GroupCatalog):
+def _prepare(
+    catalog: GroupCatalog,
+    only_with_users: bool,
+    catalog_only: bool,
+):
     with get_session() as session:
-        return gr.upsert_from_catalog(session, {g.external_id: g.name for g in catalog.groups})
+        groups, added, renamed = gr.upsert_from_catalog(
+            session,
+            {g.external_id: g.name for g in catalog.groups},
+        )
+
+        if catalog_only:
+            return groups, added, renamed
+
+        allowed_ids = {
+            g.id for g in gr.get_update_groups(
+                session,
+                only_with_users=only_with_users,
+            )
+        }
+
+        return [
+            g for g in groups if g.id in allowed_ids
+        ], added, renamed
 
 
 def _known_history(group_id: int, published: CatalogGroup, today: date) -> set[tuple[date, date]]:
@@ -182,8 +208,13 @@ def _mark_checked(group_id: int) -> None:
         gr.update_last_check(session, group_id)
 
 
-async def run(bot, update_period, *, full_history: bool, progress=None,
-              period_mode: Optional[str] = None) -> CatalogReport:
+async def run(
+    bot, update_period, *,
+    full_history: bool,
+    progress=None,
+    period_mode: Optional[str] = None,
+    only_with_users: bool = True,
+) -> CatalogReport:
     """The caller holds the updater lock for the entire operation.
 
     On a full run, recheck every published PDF. On daily runs, recheck current
@@ -195,7 +226,12 @@ async def run(bot, update_period, *, full_history: bool, progress=None,
     started_at = datetime.now()
     catalog = await asyncio.to_thread(fetch_catalog)
     await asyncio.to_thread(save_snapshot, catalog, REPORT_DIR)
-    groups, added, renamed = await asyncio.to_thread(_prepare, catalog)
+    groups, added, renamed = await asyncio.to_thread(
+        _prepare,
+        catalog,
+        only_with_users,
+        mode == "catalog",
+    )
     sources = {g.external_id: g for g in catalog.groups}
     today = date.today()
     selected = {g.external_id: _select_periods(g, mode, today) for g in catalog.groups}
@@ -204,6 +240,8 @@ async def run(bot, update_period, *, full_history: bool, progress=None,
         [GroupResult(g.external_id, sources[g.external_id].name, g.is_active,
                      len(selected[g.external_id]), catalog_only=mode == "catalog") for g in groups],
         mode == "all", started_at, period_mode=mode,
+        only_with_users=only_with_users,
+        excluded_groups=len(catalog.groups) - len(groups),
     )
     try:
         for group, result in zip(groups, report.groups):

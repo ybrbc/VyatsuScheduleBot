@@ -112,14 +112,20 @@ async def run_next_group(bot: Optional[Bot] = None) -> Optional[UpdateStats]:
 # ---------------------------------------------------------------------------
 
 async def run_update(
-    bot: Optional[Bot] = None, *, progress=None
+    bot: Optional[Bot] = None,
+    *,
+    progress=None,
+    only_with_users: bool = True,
 ) -> UpdateStats:
     """Force-check all active groups immediately (used by /update command)."""
     global _last_update
     async with _update_lock:
         stats = UpdateStats()
         with get_session() as session:
-            groups = gr.get_active(session)
+            groups = gr.get_update_groups(
+            session,
+            only_with_users=only_with_users,
+        )
         stats.total_groups = len(groups)
         for group in groups:
             if progress:
@@ -146,8 +152,13 @@ async def run_update(
 # ---------------------------------------------------------------------------
 
 async def run_catalog_update(
-    bot: Optional[Bot] = None, *, full_history: bool = True,
-    progress=None, wait: bool = False, period_mode: Optional[str] = None,
+    bot: Optional[Bot] = None,
+    *,
+    full_history: bool = True,
+    progress=None,
+    wait: bool = False,
+    period_mode: Optional[str] = None,
+    only_with_users: bool = True,
 ) -> Optional[catalog_sync.CatalogReport]:
     """Refresh the official catalog under the same lock as normal updates."""
     global _last_update
@@ -155,8 +166,12 @@ async def run_catalog_update(
         return None
     async with _update_lock:
         report = await catalog_sync.run(
-            bot, _update_period, full_history=full_history, progress=progress,
+            bot,
+            _update_period,
+            full_history=full_history,
+            progress=progress,
             period_mode=period_mode,
+            only_with_users=only_with_users,
         )
         _last_update = datetime.now()
         return report

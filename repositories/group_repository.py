@@ -3,7 +3,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from typing import Optional
-
+from sqlalchemy import func
+from database.models import Group, User
 from sqlalchemy.orm import Session
 
 from database.models import Group
@@ -37,23 +38,20 @@ def get_next_due(session: Session) -> Optional[Group]:
     """Return the active group most overdue for a schedule check, or None."""
     now = datetime.now()
     interval = _target_interval(now)
-    groups = (
-        session.query(Group, Group.users.any().label("has_users"))
-        .filter(Group.is_active.is_(True)).all()
-    )
+    groups = get_update_groups(session)
     if not groups:
         return None
 
     best: Optional[Group] = None
     best_priority = (-1, 0.0)
-    for g, has_users in groups:
+    for g in groups:
         if g.last_check_at is None:
             overdue = float("inf")
         else:
             elapsed = (now - g.last_check_at).total_seconds()
             overdue = elapsed - interval
 
-        priority = (int(has_users), overdue)
+        priority = (1, overdue)
         if overdue >= 0 and priority > best_priority:
             best_priority = priority
             best = g
@@ -111,3 +109,42 @@ def upsert_from_catalog(
     subscribed = {row[0] for row in session.query(Group.id).filter(Group.users.any()).all()}
     result.sort(key=lambda g: (g.id not in subscribed, (g.name or g.external_id).casefold(), g.id))
     return result, added, renamed
+
+def get_update_groups(
+    session: Session,
+    only_with_users: bool = True,
+) -> list[Group]:
+    query = session.query(Group).filter(
+        Group.is_active.is_(True)
+    )
+
+    if only_with_users:
+        query = query.filter(Group.users.any())
+
+    return query.all()
+
+
+def has_users(session: Session, group_id: int) -> bool:
+    return session.query(User.id).filter(
+        User.group_id == group_id
+    ).first() is not None
+
+
+def get_group_statistics(session: Session):
+    return (
+        session.query(
+            Group.external_id,
+            Group.name,
+            Group.is_active,
+            func.count(User.id).label("users_count"),
+        )
+        .outerjoin(User, User.group_id == Group.id)
+        .group_by(
+            Group.id,
+            Group.external_id,
+            Group.name,
+            Group.is_active,
+        )
+        .order_by(func.count(User.id).desc(), Group.name)
+        .all()
+    )
