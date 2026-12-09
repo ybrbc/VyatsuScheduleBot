@@ -57,6 +57,7 @@ class UpdateStats:
     total_groups: int = 0
     processed_groups: int = 0
     started_at: datetime = field(default_factory=datetime.now)
+
     def summary(self) -> str:
         elapsed = int((datetime.now() - self.started_at).total_seconds())
         return (
@@ -66,6 +67,46 @@ class UpdateStats:
             f"Пропущено: <b>{self.skipped}</b>\n"
             f"Ошибок: <b>{self.errors}</b>"
         )
+
+    def progress_summary(
+        self, current: str = "", finished: bool = False
+    ) -> str:
+        percent = (
+            self.processed_groups * 100 // self.total_groups
+            if self.total_groups else 100
+        )
+
+        filled = percent // 10
+        bar = "█" * filled + "░" * (10 - filled)
+
+        elapsed = int(
+            (datetime.now() - self.started_at).total_seconds()
+        )
+
+        title = (
+            "🔄 Обновление расписания"
+            if not finished else
+            "⚠️ Обновление завершено с ошибками"
+            if self.errors else
+            "✅ Обновление завершено"
+        )
+
+        text = (
+            f"{title}\n\n"
+            f"{bar} {percent}%\n\n"
+            f"Групп обработано: "
+            f"{self.processed_groups}/{self.total_groups}\n"
+            f"Проверено периодов: {self.checked}\n"
+            f"Изменений найдено: {self.changed}\n"
+            f"Пропущено: {self.skipped}\n"
+            f"Ошибок: {self.errors}\n"
+            f"Прошло: {elapsed} с"
+        )
+
+        if current:
+            text += f"\n\nТекущая группа: {current}"
+
+        return text
 
 
 def last_update_time() -> Optional[datetime]:
@@ -123,9 +164,9 @@ async def run_update(
         stats = UpdateStats()
         with get_session() as session:
             groups = gr.get_update_groups(
-            session,
-            only_with_users=only_with_users,
-        )
+                session,
+                only_with_users=only_with_users,
+            )
         stats.total_groups = len(groups)
         for group in groups:
             if progress:
@@ -143,7 +184,8 @@ async def run_update(
             finally:
                 with get_session() as session:
                     gr.update_last_check(session, group.id)
-                    stats.processed_groups += 1
+
+                stats.processed_groups += 1
         _last_update = datetime.now()
 
     return stats
@@ -273,43 +315,3 @@ def _warn(bot, ext_id, p_start, p_end, reason: str) -> None:
             f"⚠️ <b>{ext_id}</b> ({p_start}–{p_end})\n{reason}",
         )
     )
-
-def progress_summary(
-    self, current: str = "", finished: bool = False
-) -> str:
-    percent = (
-        self.processed_groups * 100 // self.total_groups
-        if self.total_groups else 100
-    )
-
-    filled = percent // 10
-    bar = "█" * filled + "░" * (10 - filled)
-
-    elapsed = int(
-        (datetime.now() - self.started_at).total_seconds()
-    )
-
-    title = (
-        "🔄 Обновление расписания"
-        if not finished else
-        "⚠️ Обновление завершено с ошибками"
-        if self.errors else
-        "✅ Обновление завершено"
-    )
-
-    text = (
-        f"{title}\n\n"
-        f"{bar} {percent}%\n\n"
-        f"Групп обработано: "
-        f"{self.processed_groups}/{self.total_groups}\n"
-        f"Проверено периодов: {self.checked}\n"
-        f"Изменений найдено: {self.changed}\n"
-        f"Пропущено: {self.skipped}\n"
-        f"Ошибок: {self.errors}\n"
-        f"Прошло: {elapsed} с"
-    )
-
-    if current:
-        text += f"\n\nТекущая группа: {current}"
-
-    return text
