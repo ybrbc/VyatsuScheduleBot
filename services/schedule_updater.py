@@ -54,6 +54,8 @@ class UpdateStats:
     changed: int = 0
     errors: int = 0
     skipped: int = 0
+    total_groups: int = 0
+    processed_groups: int = 0
     started_at: datetime = field(default_factory=datetime.now)
     def summary(self) -> str:
         elapsed = int((datetime.now() - self.started_at).total_seconds())
@@ -109,14 +111,19 @@ async def run_next_group(bot: Optional[Bot] = None) -> Optional[UpdateStats]:
 # Force-update all groups (for /update admin command)
 # ---------------------------------------------------------------------------
 
-async def run_update(bot: Optional[Bot] = None) -> UpdateStats:
+async def run_update(
+    bot: Optional[Bot] = None, *, progress=None
+) -> UpdateStats:
     """Force-check all active groups immediately (used by /update command)."""
     global _last_update
     async with _update_lock:
         stats = UpdateStats()
         with get_session() as session:
             groups = gr.get_active(session)
+        stats.total_groups = len(groups)
         for group in groups:
+            if progress:
+                await progress(stats, group.name or group.external_id)
             try:
                 await _update_group(bot, group, stats)
             except Exception as exc:
@@ -130,6 +137,7 @@ async def run_update(bot: Optional[Bot] = None) -> UpdateStats:
             finally:
                 with get_session() as session:
                     gr.update_last_check(session, group.id)
+                    stats.processed_groups += 1
         _last_update = datetime.now()
 
     return stats
@@ -250,3 +258,43 @@ def _warn(bot, ext_id, p_start, p_end, reason: str) -> None:
             f"⚠️ <b>{ext_id}</b> ({p_start}–{p_end})\n{reason}",
         )
     )
+
+def progress_summary(
+    self, current: str = "", finished: bool = False
+) -> str:
+    percent = (
+        self.processed_groups * 100 // self.total_groups
+        if self.total_groups else 100
+    )
+
+    filled = percent // 10
+    bar = "█" * filled + "░" * (10 - filled)
+
+    elapsed = int(
+        (datetime.now() - self.started_at).total_seconds()
+    )
+
+    title = (
+        "🔄 Обновление расписания"
+        if not finished else
+        "⚠️ Обновление завершено с ошибками"
+        if self.errors else
+        "✅ Обновление завершено"
+    )
+
+    text = (
+        f"{title}\n\n"
+        f"{bar} {percent}%\n\n"
+        f"Групп обработано: "
+        f"{self.processed_groups}/{self.total_groups}\n"
+        f"Проверено периодов: {self.checked}\n"
+        f"Изменений найдено: {self.changed}\n"
+        f"Пропущено: {self.skipped}\n"
+        f"Ошибок: {self.errors}\n"
+        f"Прошло: {elapsed} с"
+    )
+
+    if current:
+        text += f"\n\nТекущая группа: {current}"
+
+    return text

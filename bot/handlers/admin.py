@@ -30,18 +30,67 @@ async def cmd_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
-async def cmd_update(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_user or not is_admin(update.effective_user.id):
+async def cmd_update(
+    update: Update, ctx: ContextTypes.DEFAULT_TYPE
+) -> None:
+    if not update.effective_user or not is_admin(
+        update.effective_user.id
+    ):
         await update.message.reply_text("⛔ Нет доступа.")
         return
+
     if su.is_running():
-        await update.message.reply_text("⏳ Обновление уже выполняется.")
+        await update.message.reply_text(
+            "⏳ Обновление уже выполняется."
+        )
         return
 
-    msg = await update.message.reply_text("🔄 Запуск полного обновления…")
-    stats = await su.run_update(bot=ctx.bot)
-    await msg.edit_text(stats.summary(), parse_mode=ParseMode.HTML)
+    msg = await update.message.reply_text(
+        "🔄 Запуск полного обновления…"
+    )
 
+    last_edit = float("-inf")
+
+    async def progress(stats, group_name):
+        nonlocal last_edit
+
+        now = monotonic()
+
+        if now - last_edit < 5:
+            return
+
+        last_edit = now
+
+        try:
+            await msg.edit_text(
+                stats.progress_summary(group_name)
+            )
+        except TelegramError as exc:
+            logger.warning(
+                "Cannot edit update progress: %s", exc
+            )
+
+    try:
+        stats = await su.run_update(
+            bot=ctx.bot,
+            progress=progress,
+        )
+    except Exception:
+        logger.exception("Full schedule update failed")
+        await msg.edit_text(
+            "⚠️ Обновление прервано. "
+            "Подробности в storage/logs/bot.log."
+        )
+        return
+
+    try:
+        await msg.edit_text(
+            stats.progress_summary(finished=True)
+        )
+    except TelegramError:
+        await msg.reply_text(
+            stats.progress_summary(finished=True)
+        )
 
 
 def _catalog_menu(mode: str):
