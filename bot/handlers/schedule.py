@@ -120,7 +120,11 @@ async def cb_group_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def cmd_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     term = " ".join(ctx.args or []).strip().casefold()
     if not term:
-        await update.message.reply_text("Укажите название или ID\nНапример ```/group ФИб-3301```")
+        await update.message.reply_text(
+            "Укажите название или ID\n"
+            "Например: <code>/group ФИб-3301</code>",
+            parse_mode="HTML"
+        )
         return
     def _find():
         with get_session() as s:
