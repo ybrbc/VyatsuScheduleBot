@@ -20,7 +20,6 @@ from bot.handlers.schedule import (
 from bot.handlers.settings import cmd_settings, cb_settings, handle_custom_time_input
 from bot.handlers.subject_filters import cb_subject_filter
 from bot.handlers.daily import send_daily_schedules
-from bot.handlers.progress import handle_progress, cb_progress
 from services import schedule_updater as su
 from utils.user_utils import configure as configure_admin_ids
 LOG_DIR = os.path.join(os.path.dirname(__file__), "storage", "logs")
@@ -90,7 +89,6 @@ async def _setup_commands(app: Application) -> None:
         BotCommand("nextweek", "Следующая неделя"),
         BotCommand("settings", "Настройки"),
         BotCommand("group", "Найти учебную группу"),
-        BotCommand("progress", "Прогресс"),
     ]
     admin_commands = public_commands + [
         BotCommand("ping", "Статус бота"),
@@ -122,7 +120,6 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("twoweeks",  handle_two_weeks))
     app.add_handler(CommandHandler("nextweek",  handle_next_weeks))
     app.add_handler(CommandHandler("settings",  cmd_settings))
-    app.add_handler(CommandHandler("progress",  handle_progress))
     app.add_handler(CommandHandler("ping",      cmd_ping))
     app.add_handler(CommandHandler("update",    cmd_update, block=False))
     app.add_handler(CommandHandler("update_all", cmd_update_all))
@@ -133,7 +130,6 @@ def build_app() -> Application:
     app.add_handler(MessageHandler(filters.Regex("^🗓 Неделя$"),   handle_week))
     app.add_handler(MessageHandler(filters.Regex("^📖 2 недели$"), handle_two_weeks))
     app.add_handler(MessageHandler(filters.Regex("^🗒 Следующая неделя$"), handle_next_weeks))
-    app.add_handler(MessageHandler(filters.Regex("^📊 Прогресс$"), handle_progress))
     app.add_handler(MessageHandler(filters.Regex("^🔄 Обновить все группы$"), cmd_update_all))
     # Free-text input (custom daily time)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_custom_time_input))
@@ -144,7 +140,6 @@ def build_app() -> Application:
     app.add_handler(CallbackQueryHandler(cb_group_page, pattern=r"^gp:(?:noop|\d+:(?:start:hub|st:home))$"))
     app.add_handler(CallbackQueryHandler(cb_subject_filter, pattern=r"^sf:"))
     app.add_handler(CallbackQueryHandler(cb_settings,       pattern=r"^st:"))
-    app.add_handler(CallbackQueryHandler(cb_progress,       pattern=r"^progress$"))
     app.add_handler(CallbackQueryHandler(cb_start_hub,      pattern=r"^start:hub$"))
     # Jobs
     jq = app.job_queue
