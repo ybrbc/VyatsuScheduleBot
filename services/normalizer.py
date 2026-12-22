@@ -116,6 +116,7 @@ def normalize_lesson(
         if after:
             # Everything after teacher is room (take last token)
             room = after.split()[-1]
+            room = room.replace('#%$', '').strip()
     else:
         # No teacher found — last token might be room
         tokens = right.split()
