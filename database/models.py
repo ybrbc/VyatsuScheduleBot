@@ -5,7 +5,7 @@ from typing import Optional, List
 
 from sqlalchemy import (
     BigInteger, Boolean, Column, Date, DateTime, ForeignKey,
-    Integer, JSON, String, Text, Time, UniqueConstraint, func,
+    Integer, JSON, String, Text, Time, UniqueConstraint, func, LargeBinary, Index, CheckConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -292,3 +292,70 @@ class DailyNotificationLog(Base):
     last_resent_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 
     user: Mapped["User"] = relationship()
+
+
+# Independent source: do not modify the student Teacher/Subject/Period rows.
+class TeacherProfile(Base):
+    __tablename__ = 'teacher_profiles'
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    name_key: Mapped[str] = mapped_column(String(150), unique=True, nullable=False)
+
+
+class TeacherSourcePeriod(Base):
+    __tablename__ = 'teacher_source_periods'
+    __table_args__ = (UniqueConstraint('department_id', 'start_date', 'end_date',
+                                       name='uq_teacher_source_period'),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    department_id: Mapped[str] = mapped_column(String(20), nullable=False)
+    department_name: Mapped[str] = mapped_column(Text, nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    published: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    checksum: Mapped[Optional[str]] = mapped_column(String(64))
+    raw_html: Mapped[Optional[bytes]] = mapped_column(LargeBinary)
+    checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    imported_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    error: Mapped[Optional[str]] = mapped_column(Text)
+
+
+class TeacherLesson(Base):
+    __tablename__ = 'teacher_lessons'
+    __table_args__ = (Index('ix_teacher_lessons_teacher_day', 'teacher_id', 'day'),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_period_id: Mapped[int] = mapped_column(
+        ForeignKey('teacher_source_periods.id', ondelete='CASCADE'), index=True)
+    teacher_id: Mapped[int] = mapped_column(ForeignKey('teacher_profiles.id'))
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    end_time: Mapped[time] = mapped_column(Time, nullable=False)
+    room: Mapped[Optional[str]] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    lesson_type: Mapped[Optional[str]] = mapped_column(Text)
+    groups: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    raw: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class TeacherContact(Base):
+    __tablename__ = 'teacher_contacts'
+    __table_args__ = (
+        UniqueConstraint('teacher_id', 'kind', 'value', name='uq_teacher_contact'),
+        CheckConstraint("kind IN ('tg', 'vk', 'email')", name='ck_teacher_contact_kind'),
+        CheckConstraint("status IN ('pending', 'approved', 'rejected', 'removed')",
+                        name='ck_teacher_contact_status'),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    teacher_id: Mapped[int] = mapped_column(ForeignKey('teacher_profiles.id'), index=True)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    value: Mapped[str] = mapped_column(String(254), nullable=False)
+    status: Mapped[str] = mapped_column(String(15), nullable=False, index=True)
+    proposed_by: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    proposer_name: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    moderated_by: Mapped[Optional[int]] = mapped_column(BigInteger)
+    moderated_at: Mapped[Optional[datetime]] = mapped_column(DateTime)

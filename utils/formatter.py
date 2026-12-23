@@ -69,7 +69,7 @@ def _is_other_subgroup(lesson: LessonData, user_subgroup: Optional[str]) -> bool
 # Lesson body (without time header)
 # ---------------------------------------------------------------------------
 
-def _lesson_body(lesson: LessonData) -> str:
+def _lesson_body(lesson: LessonData, teacher_urls: Optional[dict[str, str]] = None) -> str:
     lines: list[str] = []
     if lesson.title:
         lines.append(f"📚 {_esc(lesson.title)}")
@@ -77,7 +77,11 @@ def _lesson_body(lesson: LessonData) -> str:
         sg = f" (подгр. {lesson.subgroup})" if lesson.subgroup else ""
         lines.append(f"🔬 {_esc(lesson.lesson_type)}{sg}")
     if lesson.teacher:
-        lines.append(f"👨‍🏫 {_esc(lesson.teacher)}")
+        name = _esc(lesson.teacher)
+        url = (teacher_urls or {}).get(lesson.teacher)
+        if url:
+            name = f'<a href="{_esc(url)}">{name}</a>'
+        lines.append(f"👨‍🏫 {name}")
     if lesson.room:
         lines.append(f"🏫 {_esc(lesson.room)}")
     return "\n".join(lines)
@@ -88,6 +92,7 @@ def _render_lesson_body(
     user_subgroup: Optional[str],
     display_mode: str,
     filters: SubjectFilters,
+    teacher_urls: Optional[dict[str, str]] = None,
 ) -> Optional[str]:
     """Return formatted body or None if hidden."""
     ft = _filter_type(lesson, filters)
@@ -95,9 +100,9 @@ def _render_lesson_body(
     if ft == "never_show":
         return None
     if ft == "always_show":
-        return _lesson_body(lesson)  # always show, no wrapping
+        return _lesson_body(lesson, teacher_urls)  # always show, no wrapping
 
-    body = _lesson_body(lesson)
+    body = _lesson_body(lesson, teacher_urls)
     if not body:
         return None
 
@@ -116,6 +121,7 @@ def fmt_day(
     user_subgroup: Optional[str] = None,
     display_mode: str = "hide",
     filters: Optional[SubjectFilters] = None,
+    teacher_urls: Optional[dict[str, str]] = None,
 ) -> str:
     header = f"<b>{fmt_date_header(day.date)}</b>"
     if not day.lessons:
@@ -141,7 +147,7 @@ def fmt_day(
         # Render each lesson body
         bodies: list[str] = []
         for lesson in lessons_in_slot:
-            body = _render_lesson_body(lesson, user_subgroup, display_mode, _filters)
+            body = _render_lesson_body(lesson, user_subgroup, display_mode, _filters, teacher_urls)
             if body:
                 bodies.append(body)
 
@@ -166,11 +172,12 @@ def fmt_days(
     user_subgroup: Optional[str] = None,
     display_mode: str = "hide",
     filters: Optional[SubjectFilters] = None,
+    teacher_urls: Optional[dict[str, str]] = None,
 ) -> str:
     if not days:
         return "<i>Расписание не найдено.</i>"
     sep = "\n\n" + "─" * 20 + "\n\n"
-    return sep.join(fmt_day(d, user_subgroup, display_mode, filters) for d in days)
+    return sep.join(fmt_day(d, user_subgroup, display_mode, filters, teacher_urls) for d in days)
 
 
 def has_visible_lessons(
@@ -197,12 +204,13 @@ def fmt_no_lessons(
     user_subgroup: Optional[str],
     display_mode: str,
     filters: Optional[SubjectFilters],
+    teacher_urls: Optional[dict[str, str]] = None,
 ) -> str:
     text = "<i>Пар нет.</i>"
     if next_day:
         text += (
             f"\n\n<b>Следующие занятия — {fmt_date_header(next_day.date)}:</b>\n\n"
-            + fmt_day(next_day, user_subgroup, display_mode, filters)
+            + fmt_day(next_day, user_subgroup, display_mode, filters, teacher_urls)
         )
     return text
 

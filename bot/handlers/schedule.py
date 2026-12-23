@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 import logging
+import re
 from datetime import date, timedelta
 from typing import Optional
 
@@ -13,6 +14,8 @@ from database.connection import get_session
 from repositories import group_repository as gr
 from repositories import user_repository as ur
 from services import schedule_service as ss
+from services import teacher_service
+from bot.handlers import teacher as teacher_handler
 from models.domain import DaySchedule
 from utils.formatter import (
     fmt_days, fmt_day, fmt_date_header,
@@ -26,6 +29,11 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    teacher_handler.leave(ctx)
+    args = ctx.args or []
+    if args and re.fullmatch(r"teacher_[1-9]\d{0,9}", args[0]):
+        await teacher_handler.open_link(update, ctx, int(args[0].split('_')[1]))
+        return
     tg_id = update.effective_user.id
     name = update.effective_user.first_name or "друг"
     def _load():
@@ -217,6 +225,29 @@ async def _get_user_context(tg_id: int) -> tuple[
 # ---------------------------------------------------------------------------
 # Schedule reply helper (with "no lessons → next" fallback)
 # ---------------------------------------------------------------------------
+async def _teacher_urls(days, bot):
+    try:
+        return await asyncio.to_thread(teacher_service.teacher_links, days, bot.username)
+    except Exception:
+        logger.exception("Could not resolve optional teacher links")
+        return {}
+
+
+async def _send_linked_schedule(bot, chat_id, text):
+    # Formatter paragraphs terminate their HTML tags. Split only between them
+    # so links or subgroup markup cannot be cut in the middle of a lesson.
+    chunk = ""
+    for paragraph in text.split("\n\n"):
+        candidate = chunk + "\n\n" + paragraph if chunk else paragraph
+        if chunk and len(candidate.encode("utf-16-le")) // 2 > 3500:
+            await send_long_message(bot, chat_id, chunk)
+            chunk = paragraph
+        else:
+            chunk = candidate
+    if chunk:
+        await send_long_message(bot, chat_id, chunk)
+
+
 async def _send_schedule(
     bot, chat_id: int,
     days: list[DaySchedule],
@@ -241,12 +272,20 @@ async def _send_schedule(
                 ss.get_next_lessons_day, group_id, from_date,
                 subgroup, display_mode, filters,
             )
-        text = f"<b>{header}</b>\n\n" + fmt_no_lessons(next_day, subgroup, display_mode, filters)
-        await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
+        teacher_urls = await _teacher_urls([next_day], bot) if next_day else {}
+        text = f"<b>{header}</b>\n\n" + fmt_no_lessons(next_day, subgroup, display_mode, filters, teacher_urls=teacher_urls)
+        if teacher_urls:
+            await _send_linked_schedule(bot, chat_id, text)
+        else:
+            await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
         return
 
-    text = f"<b>{header}</b>\n\n" + fmt_days(visible_days, subgroup, display_mode, filters)
-    await send_long_message(bot, chat_id, text)
+    teacher_urls = await _teacher_urls(visible_days, bot)
+    text = f"<b>{header}</b>\n\n" + fmt_days(visible_days, subgroup, display_mode, filters, teacher_urls=teacher_urls)
+    if teacher_urls:
+        await _send_linked_schedule(bot, chat_id, text)
+    else:
+        await send_long_message(bot, chat_id, text)
 # ---------------------------------------------------------------------------
 # Bottom-keyboard handlers and /commands
 # ---------------------------------------------------------------------------

@@ -5,13 +5,15 @@ from typing import Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 
 from utils.formatter import DISPLAY_MODE_LABELS, DIFF_DISPLAY_MODE_LABELS
+from bot.keyboards.teacher import MENU_LABEL
 
 
 def main_kb(admin: bool = False) -> ReplyKeyboardMarkup:
     rows = [
         ["📅 Сегодня", "➡️ Завтра"],
         ["🗓 Неделя", "📖 2 недели"],
-        ["🗒 Следующая неделя"]
+        ["🗒 Следующая неделя"],
+        [MENU_LABEL]
     ]
     if admin:
         rows.append(["🔄 Обновить все группы"])

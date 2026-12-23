@@ -16,6 +16,7 @@ from database.models import User
 from repositories import group_repository as gr
 from services import catalog_sync, schedule_updater as su
 from utils.user_utils import is_admin
+from bot.handlers.teacher import run_update_message
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +132,7 @@ def _catalog_menu(
 
     text += (
         "\n\nСтарое расписание не удаляется."
+        "\nПреподаватели также обновляются независимо от фильтра групп."
         "\nВыберите параметры и нажмите «Запустить»."
     )
 
@@ -253,6 +255,8 @@ async def cb_catalog_update(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
         )
 
     ctx.application.create_task(task, update=update)
+    teacher_msg = await query.message.reply_text("🔄 Обновление преподавателей…")
+    ctx.application.create_task(run_update_message(teacher_msg, mode or "smart"), update=update)
 
 
 async def _run_catalog_import(
