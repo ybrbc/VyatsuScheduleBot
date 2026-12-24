@@ -30,3 +30,4 @@ class TeacherLessonData:
 class ParsedTeacherPeriod:
     teachers: tuple[str, ...]
     lessons: tuple[TeacherLessonData, ...]
+    unassigned_lessons: int = 0

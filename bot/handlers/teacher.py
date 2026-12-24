@@ -8,7 +8,8 @@ from textwrap import wrap
 from time import monotonic
 
 from sqlalchemy.exc import IntegrityError
-from telegram import InlineKeyboardButton as Button, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton as Button
+from telegram import InlineKeyboardMarkup
 from telegram.error import TelegramError
 
 from bot.keyboards import teacher as kb
@@ -16,8 +17,10 @@ from bot.keyboards.main import main_kb
 from config import SECRETS
 from database.connection import get_session
 from repositories import teacher_repository as repo
-from services import teacher_service as svc, teacher_updater
+from services import teacher_service as svc
+from services import teacher_updater
 from services.teacher_contacts import LABELS, normalize_contact
+from services.teacher_parser import is_complete_name
 from utils.formatter import fmt_date_header
 from utils.user_utils import is_admin
 
@@ -100,13 +103,16 @@ _TYPES = {
 def _pages(profile, day, lessons, coverage):
     good, total = coverage
     header = f"{profile.name}\n{fmt_date_header(day)}"
+    complete = is_complete_name(profile.name)
+    if not complete:
+        header += "\n⚠️ Неполные инициалы в источнике; личность не подтверждена."
     if not total or good != total:
         header += f"\n⚠️ Данные неполные ({good}/{total} источников)."
     if not lessons:
         return [
             header
             + (
-                "\n\nЗанятий нет."
+                ("\n\nЗанятий нет." if complete else "\n\nЗаписей для этого имени нет.")
                 if total and good == total
                 else "\n\nРасписание пока недоступно."
             )
@@ -157,7 +163,13 @@ async def _show_day(update, ctx, teacher_id, day, page=0, edit=False):
     pages = _pages(profile, day, lessons, coverage)
     page = max(0, min(page, len(pages) - 1))
     markup = kb.day_keyboard(
-        teacher_id, day, svc.earliest_day(), svc.latest_day(), page, len(pages)
+        teacher_id,
+        day,
+        svc.earliest_day(),
+        svc.latest_day(),
+        page,
+        len(pages),
+        contacts=is_complete_name(profile.name),
     )
     if edit:
         # Avoid Telegram's MESSAGE_NOT_MODIFIED on repeated Today presses.
@@ -257,6 +269,11 @@ async def find_windows(update, ctx):
     if not profile:
         await update.effective_message.reply_text("Преподаватель не найден.")
         return
+    if not is_complete_name(profile.name):
+        await update.effective_message.reply_text(
+            "Поиск окон недоступен: в источнике неполные инициалы."
+        )
+        return
     text = (
         f"{profile.name}\nБлижайшие окна от 30 минут между занятиями (будни, 14 дней):"
     )
@@ -279,6 +296,11 @@ async def _show_contacts(update, ctx, teacher_id, page=0):
     profile = await asyncio.to_thread(_db, repo.get_profile, teacher_id)
     if not profile:
         await update.effective_message.reply_text("Преподаватель не найден.")
+        return
+    if not is_complete_name(profile.name):
+        await update.effective_message.reply_text(
+            "Контакты недоступны: в источнике неполные инициалы."
+        )
         return
     rows = await asyncio.to_thread(_db, repo.approved_contacts, teacher_id)
     pages = max(1, ceil(len(rows) / _PAGE_SIZE))

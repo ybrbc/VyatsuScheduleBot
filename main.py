@@ -1,6 +1,7 @@
 """Vyatsu Schedule Bot — entry point."""
 from __future__ import annotations
 import logging, os, sys
+from logging.handlers import RotatingFileHandler
 from datetime import time, timedelta, timezone
 
 from telegram import BotCommand, BotCommandScopeChat, Update
@@ -33,10 +34,15 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(os.path.join(LOG_DIR, "bot.log"), encoding="utf-8"),
+        RotatingFileHandler(
+            os.path.join(LOG_DIR, "bot.log"),
+            maxBytes=10 * 1024 * 1024,
+            backupCount=5,
+            encoding="utf-8",
+        ),
     ],
 )
-for noisy in ("httpx", "httpcore", "camelot"):
+for noisy in ("httpx", "httpcore", "camelot", "apscheduler.executors.default"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 STAGGER_INTERVAL = 120   # seconds between per-group checks

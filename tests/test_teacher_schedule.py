@@ -1,12 +1,14 @@
 """Regression tests for the independent teacher source."""
 
+import asyncio
+import gzip
 from contextlib import contextmanager
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
-import gzip
 
 import pytest
+import requests
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -14,9 +16,10 @@ from database.models import Base, TeacherProfile
 from models.domain import DaySchedule, LessonData
 from models.teacher import PublishedTeacherPeriod
 from repositories import teacher_repository as repo
+from services import teacher_updater
 from services.teacher_catalog import parse_catalog
 from services.teacher_contacts import normalize_contact
-from services.teacher_parser import parse_period
+from services.teacher_parser import is_complete_name, parse_period, profile_key
 from services.teacher_service import search_teachers, windows_for_day
 from utils.formatter import fmt_day
 
@@ -73,8 +76,11 @@ def test_empty_is_not_failure():
         parse_period(fixture_html().replace('rowspan="2"', 'rowspan="3"'), DAY, DAY)
     with pytest.raises(ValueError):
         parse_period(fixture_html(), DAY, date(2026, 12, 22))
+    anonymous = parse_period(fixture_html("", "12-101 Алгебра"), DAY, DAY)
+    assert anonymous.unassigned_lessons == 1
+    assert not anonymous.lessons
     with pytest.raises(ValueError):
-        parse_period(fixture_html("", "12-101 Алгебра"), DAY, DAY)
+        parse_period(fixture_html("Неизвестный заголовок"), DAY, DAY)
 
 
 def test_snapshot_replace_and_error(database):
@@ -174,3 +180,157 @@ def test_contact_moderation(database):
     ]:
         with pytest.raises(ValueError):
             normalize_contact("tg", value)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Донога Л..",
+        "Саллум И..",
+        "Базарбаева В..",
+        "Федяева ..",
+        "Дудина Л..",
+        "Лундовских И..",
+        "Старкова Е..",
+        'Черных М.".',
+        "Шалагинова .Н.",
+    ],
+)
+def test_partial_initials(name):
+    parsed = parse_period(fixture_html(name), DAY, DAY)
+    assert parsed.teachers == (name,)
+    assert parsed.lessons[0].teacher_name == name
+    assert not is_complete_name(name)
+    assert profile_key(name, "123") != profile_key(name, "456")
+
+
+def test_anonymous_column_does_not_hide_named_lessons():
+    html = fixture_html().replace(
+        "ФИб-3301-01-00</td><td></td>",
+        "ФИб-3301-01-00</td><td>12-222 Практика</td>",
+    )
+    parsed = parse_period(html, DAY, DAY)
+    assert len(parsed.lessons) == 1
+    assert parsed.unassigned_lessons == 1
+
+
+def test_duplicate_partial_columns_are_not_assigned():
+    html = fixture_html("Донога Л..").replace(
+        "Донога Л..</td><td></td>", "Донога Л..</td><td>Донога Л..</td>"
+    )
+    parsed = parse_period(html, DAY, DAY)
+    assert not parsed.teachers and not parsed.lessons
+    assert parsed.unassigned_lessons == 1
+
+
+def test_partial_profiles_remain_separate(database):
+    catalog = [
+        PublishedTeacherPeriod(str(i), "Кафедра", DAY, DAY, URL) for i in (1, 2, 3)
+    ]
+    repo.sync_catalog(database, catalog)
+    for row in repo.selected_periods(database, "smart", DAY):
+        html = fixture_html(
+            "Донога Л.." if row.department_id != "3" else "Донога Л.В."
+        ).encode()
+        repo.save_period(
+            database,
+            row.id,
+            parse_period(html, DAY, DAY),
+            html,
+            "a" * 64,
+            datetime.now(),
+        )
+    database.commit()
+    profiles = repo.profiles(database)
+    assert len(profiles) == 3
+    for p in profiles:
+        assert len(repo.get_lessons(database, p.id, DAY, DAY)) == 1
+        if not is_complete_name(p.name):
+            with pytest.raises(ValueError):
+                repo.propose_contact(
+                    database, p.id, "tg", "https://t.me/example_user", 1, "test"
+                )
+
+    @contextmanager
+    def get_session():
+        yield database
+
+    with patch("services.teacher_service.get_session", get_session):
+        results, total = search_teachers("Донога")
+        assert total == 3
+        assert {p.id for p in results} == {p.id for p in profiles}
+
+
+def test_smart_horizon(database):
+    offsets = [-28, -14, 0, 14, 27, 28, 42]
+    repo.sync_catalog(
+        database,
+        [
+            PublishedTeacherPeriod(
+                "123", "Кафедра", DAY + timedelta(days=n), DAY + timedelta(days=n), URL
+            )
+            for n in offsets
+        ],
+    )
+    old = next(
+        p
+        for p in repo.selected_periods(database, "all", DAY)
+        if p.start_date == DAY - timedelta(days=28)
+    )
+    old.imported_at = datetime.now()
+    database.flush()
+    assert [p.start_date for p in repo.selected_periods(database, "smart", DAY)] == [
+        DAY + timedelta(days=n) for n in [0, 14, 27, -14]
+    ]
+    assert len(repo.selected_periods(database, "all", DAY)) == len(offsets)
+
+
+@pytest.mark.parametrize(
+    ("results", "checked", "network_errors", "stopped"),
+    [
+        (["errors"] * 6 + ["saved"], 7, 0, False),
+        (["network_error"] * 5 + ["saved"], 5, 5, True),
+        (
+            ["network_error"] * 4 + ["errors"] + ["network_error"] * 4 + ["saved"],
+            10,
+            8,
+            False,
+        ),
+    ],
+)
+def test_refresh_stop_only_on_consecutive_network_errors(
+    monkeypatch, results, checked, network_errors, stopped
+):
+    monkeypatch.setattr(
+        teacher_updater, "_prepare", lambda *args: list(range(len(results)))
+    )
+    monkeypatch.setattr(
+        teacher_updater, "_refresh_one", lambda http, row, force: results[row]
+    )
+    monkeypatch.setattr(teacher_updater, "_REQUEST_PAUSE", 0)
+    report = asyncio.run(teacher_updater.refresh())
+    assert report.saved + report.unchanged + report.errors == checked
+    assert report.network_errors == network_errors
+    assert report.stopped is stopped
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(404, "errors"), (429, "network_error"), (503, "network_error")],
+)
+def test_http_error_classification(monkeypatch, status, expected):
+    response = requests.Response()
+    response.status_code = status
+
+    def download(*_):
+        response.raise_for_status()
+
+    monkeypatch.setattr(teacher_updater, "_download", download)
+    monkeypatch.setattr(
+        teacher_updater,
+        "_source_error",
+        lambda row, exc, network=False: "network_error" if network else "errors",
+    )
+    assert (
+        teacher_updater._refresh_one(None, SimpleNamespace(url=URL), False) == expected
+    )

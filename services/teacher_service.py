@@ -6,11 +6,10 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from database.models import TeacherProfile
-
 from database.connection import get_session
+from database.models import TeacherProfile
 from repositories import teacher_repository as repo
-from services.teacher_parser import name_key
+from services.teacher_parser import is_complete_name, name_key
 
 
 def today():
@@ -25,7 +24,7 @@ def search_teachers(term, limit=15):
         profiles = repo.profiles(session)
     ranked = []
     for profile in profiles:
-        full = profile.name_key
+        full = name_key(profile.name)
         surname = name_key(profile.name.split()[0])
         if query == full or query == surname:
             score = 2.0
@@ -85,6 +84,8 @@ def next_windows(teacher_id, minimum=30, limit=10):
     end = start + timedelta(days=13)
     with get_session() as session:
         profile = repo.get_profile(session, teacher_id)
+        if profile and not is_complete_name(profile.name):
+            return profile, [], True
         lessons = repo.get_lessons(session, teacher_id, start, end)
         coverage = repo.coverage(session, start, end)
     result = []

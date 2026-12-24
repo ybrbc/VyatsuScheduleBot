@@ -27,13 +27,17 @@ class RefreshReport:
     saved: int = 0
     unchanged: int = 0
     errors: int = 0
+    network_errors: int = 0
+    stopped: bool = False
 
     def summary(self):
         checked = self.saved + self.unchanged + self.errors
         return (
             f"Преподаватели: {checked}/{self.total} файлов; "
             f"сохранено {self.saved}, без изменений {self.unchanged}, "
-            f"ошибок {self.errors}, не проверено {self.total - checked}."
+            f"ошибок {self.errors} (сеть: {self.network_errors}), "
+            f"не проверено {self.total - checked}."
+            + ("\nПриостановлено: 5 сетевых ошибок подряд." if self.stopped else "")
         )
 
 
@@ -64,23 +68,48 @@ def _prepare(http, mode, automatic):
         )
 
 
+def _source_error(row, exc, *, network=False):
+    logger.warning("Teacher source failed: %s: %s", row.url, exc)
+    with get_session() as session:
+        repo.set_checked(session, row.id, datetime.now(), str(exc)[:1000])
+    return "network_error" if network else "errors"
+
+
 def _refresh_one(http, row, force):
     try:
         content = _download(http, row.url)
-        checksum = hashlib.sha256(content).hexdigest()
-        if not force and row.imported_at and checksum == row.checksum:
-            with get_session() as session:
-                repo.set_checked(session, row.id, datetime.now())
-            return "unchanged"
+    except requests.exceptions.HTTPError as exc:
+        status = exc.response.status_code
+        return _source_error(row, exc, network=status == 429 or status >= 500)
+    except (
+        requests.exceptions.ConnectionError,
+        requests.exceptions.Timeout,
+        requests.exceptions.ChunkedEncodingError,
+    ) as exc:
+        return _source_error(row, exc, network=True)
+    except (requests.exceptions.RequestException, ValueError) as exc:
+        return _source_error(row, exc)
+
+    checksum = hashlib.sha256(content).hexdigest()
+    if not force and row.imported_at and checksum == row.checksum:
+        with get_session() as session:
+            repo.set_checked(session, row.id, datetime.now())
+        return "unchanged"
+    try:
         parsed = parse_period(content, row.start_date, row.end_date)
-        with get_session() as session:
-            repo.save_period(session, row.id, parsed, content, checksum, datetime.now())
-        return "saved"
-    except Exception as exc:
-        logger.exception("Teacher source failed: %s", row.url)
-        with get_session() as session:
-            repo.set_checked(session, row.id, datetime.now(), str(exc)[:1000])
-        return "errors"
+    except ValueError as exc:
+        return _source_error(row, exc)
+
+    # Database failures are infrastructure errors, not bad source documents.
+    with get_session() as session:
+        repo.save_period(session, row.id, parsed, content, checksum, datetime.now())
+    if parsed.unassigned_lessons:
+        logger.warning(
+            "Teacher source %s: %d unassigned lesson cells retained in raw HTML",
+            row.url,
+            parsed.unassigned_lessons,
+        )
+    return "saved"
 
 
 def is_running():
@@ -98,16 +127,23 @@ async def refresh(mode="smart", progress=None, *, automatic=False):
             failures = 0
             for row in rows:
                 result = await asyncio.to_thread(_refresh_one, http, row, mode == "all")
-                setattr(report, result, getattr(report, result) + 1)
-                failures = failures + 1 if result == "errors" else 0
+                if result == "network_error":
+                    report.errors += 1
+                    report.network_errors += 1
+                    failures += 1
+                else:
+                    setattr(report, result, getattr(report, result) + 1)
+                    failures = 0
+                report.stopped = failures >= 5
                 if progress:
                     await progress(report)
                 elif (report.saved + report.unchanged + report.errors) % 50 == 0:
                     logger.info(report.summary())
-                if failures >= 5:
+                if report.stopped:
                     logger.warning(
-                        "Teacher update stopped after five consecutive failures"
+                        "Teacher update stopped after five consecutive network failures"
                     )
                     break
                 await asyncio.sleep(_REQUEST_PAUSE)
+        logger.info(report.summary())
         return report

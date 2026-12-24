@@ -4,9 +4,11 @@ An invalid/truncated grid must fail instead of replacing good data with an
 empty schedule. A structurally complete grid with no teachers is valid.
 """
 
+import hashlib
 import re
+from collections import Counter
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta
-from typing import Iterable
 
 from bs4 import BeautifulSoup
 
@@ -14,6 +16,10 @@ from models.teacher import ParsedTeacherPeriod, TeacherLessonData
 from services.normalizer import LESSON_TYPES, parse_time
 
 _NAME = re.compile(r"^[^\W\d_]+(?:[-’'][^\W\d_]+)*\s+[А-ЯЁ]\.?\s*[А-ЯЁ]\.?$", re.I)
+# Missing initials and stray quotes occur in the published source.
+_PARTIAL_NAME = re.compile(
+    r"^[^\W\d_]+(?:[-’'][^\W\d_]+)*\s+[А-ЯЁ.\"«»'’\s]{1,8}$", re.I
+)
 _GROUP = re.compile(
     r"(?<![\w-])[^\W\d_][\w.]*(?:-[^\W\d_][\w.]*)*-\d{4}-\d{2}-\d{2}(?:,\s*\d+\s+подгруппа)?",
     re.I,
@@ -37,6 +43,19 @@ _TYPE = re.compile(r"(?<!\w)(" + "|".join(map(re.escape, _TYPES)) + r")(?!\w)", 
 
 def name_key(name: str) -> str:
     return re.sub(r"[^\w-]", "", name.casefold().replace("ё", "е"))
+
+
+def is_complete_name(name: str) -> bool:
+    return _NAME.fullmatch(name) is not None
+
+
+def profile_key(name: str, department_id: str) -> str:
+    """Incomplete identities never share a key with a complete name."""
+    if is_complete_name(name):
+        return name_key(name)
+    label = " ".join(name.casefold().split())
+    digest = hashlib.sha256(label.encode("utf-8")).hexdigest()
+    return f"partial:{department_id}:{digest}"
 
 
 def clean_text(cell) -> str:
@@ -103,14 +122,29 @@ def parse_period(html: bytes | str, start: date, end: date) -> ParsedTeacherPeri
         raise ValueError("Teacher schedule: header not found")
     teachers = {}
     lessons = []
+    unassigned = 0
     for header, rows in candidates:
         names = {}
+        partial_counts = Counter(
+            profile_key(value, "")
+            for value in header[2:]
+            if value and not is_complete_name(value)
+        )
         for i, value in enumerate(header[2:], 2):
             if value:
-                if not _NAME.fullmatch(value):
-                    raise ValueError(f"Teacher schedule: unexpected column {value!r}")
+                if not is_complete_name(value):
+                    if (
+                        not _PARTIAL_NAME.fullmatch(value)
+                        or len(re.findall(r"[А-ЯЁ]", value.split(None, 1)[1], re.I)) > 2
+                    ):
+                        raise ValueError(
+                            f"Teacher schedule: unexpected column {value!r}"
+                        )
+                    # Identical incomplete names in one grid are ambiguous.
+                    if partial_counts[profile_key(value, "")] > 1:
+                        continue
                 names[i] = value
-                teachers.setdefault(name_key(value), value)
+                teachers.setdefault(profile_key(value, ""), value)
         seen_days = set()
         seen_slots = set()
         for row in rows:
@@ -135,7 +169,8 @@ def parse_period(html: bytes | str, start: date, end: date) -> ParsedTeacherPeri
             for i, raw in enumerate(row[2:], 2):
                 if raw:
                     if i not in names:
-                        raise ValueError("Teacher schedule: lesson in unnamed column")
+                        unassigned += 1
+                        continue
                     lessons.append(_lesson(names[i], day, ts, te, raw))
         expected = {
             start + timedelta(days=i)
@@ -148,4 +183,4 @@ def parse_period(html: bytes | str, start: date, end: date) -> ParsedTeacherPeri
         slot_counts = {d: sum(s[0] == d for s in seen_slots) for d in seen_days}
         if not slot_counts or min(slot_counts.values()) != max(slot_counts.values()):
             raise ValueError("Teacher schedule: incomplete day grid")
-    return ParsedTeacherPeriod(tuple(teachers.values()), tuple(lessons))
+    return ParsedTeacherPeriod(tuple(teachers.values()), tuple(lessons), unassigned)

@@ -3,7 +3,7 @@
 import gzip
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import delete, select, func
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, defer
 
 from database.models import (
@@ -18,7 +18,7 @@ from database.models import (
     TeacherSourcePeriod,
     User,
 )
-from services.teacher_parser import name_key
+from services.teacher_parser import is_complete_name, name_key, profile_key
 from utils.date_utils import get_semester
 
 
@@ -67,9 +67,8 @@ def selected_periods(session, mode: str, today: date, automatic=False):
         rows = [
             p
             for p in rows
-            if p.imported_at is None
-            or p.error
-            or (p.end_date >= today and p.start_date <= horizon)
+            if p.start_date <= horizon
+            and (p.imported_at is None or p.error or p.end_date >= today)
         ]
     elif mode != "all":
         raise ValueError(f"Unknown teacher update mode: {mode}")
@@ -101,7 +100,7 @@ def selected_periods(session, mode: str, today: date, automatic=False):
 
 def save_period(session, period_id, parsed, content, checksum, now):
     source = session.get(TeacherSourcePeriod, period_id)
-    keys = {name_key(name) for name in parsed.teachers}
+    keys = {profile_key(name, source.department_id) for name in parsed.teachers}
     profiles = {
         p.name_key: p
         for p in session.scalars(
@@ -109,7 +108,7 @@ def save_period(session, period_id, parsed, content, checksum, now):
         )
     }
     for name in parsed.teachers:
-        key = name_key(name)
+        key = profile_key(name, source.department_id)
         if key not in profiles:
             profile = TeacherProfile(name=name, name_key=key)
             session.add(profile)
@@ -121,7 +120,9 @@ def save_period(session, period_id, parsed, content, checksum, now):
     session.add_all(
         TeacherLesson(
             source_period_id=period_id,
-            teacher_id=profiles[name_key(item.teacher_name)].id,
+            teacher_id=profiles[
+                profile_key(item.teacher_name, source.department_id)
+            ].id,
             day=item.day,
             start_time=item.start,
             end_time=item.end,
@@ -266,8 +267,11 @@ def approved_contacts(session, teacher_id):
 
 
 def propose_contact(session, teacher_id, kind, value, user_id, user_name):
-    if not get_profile(session, teacher_id):
+    profile = get_profile(session, teacher_id)
+    if not profile:
         return None
+    if not is_complete_name(profile.name):
+        raise ValueError("Контакты недоступны: в источнике неполные инициалы.")
     row = session.scalar(
         select(TeacherContact).where(
             TeacherContact.teacher_id == teacher_id,

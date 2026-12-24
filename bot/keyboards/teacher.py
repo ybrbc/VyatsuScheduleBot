@@ -2,13 +2,14 @@
 
 from datetime import timedelta
 
+from telegram import InlineKeyboardButton as Button
 from telegram import (
-    InlineKeyboardButton as Button,
     InlineKeyboardMarkup,
     ReplyKeyboardMarkup,
 )
 
 from services.teacher_contacts import LABELS
+from services.teacher_parser import is_complete_name
 
 MENU_LABEL = "👨‍🏫 Преподаватели"
 SEARCH_LABEL = "🔎 Найти преподавателя"
@@ -23,13 +24,22 @@ def menu_keyboard():
     )
 
 
+def _choice_label(profile):
+    if is_complete_name(profile.name):
+        return profile.name
+    if profile.name_key.startswith("partial:"):
+        department = profile.name_key.split(":")[1]
+        return f"{profile.name} (неполное ФИО, каф. {department})"
+    return f"{profile.name} (неполное ФИО)"
+
+
 def choices(profiles):
     return InlineKeyboardMarkup(
-        [[Button(p.name, callback_data=f"tch:pick:{p.id}")] for p in profiles]
+        [[Button(_choice_label(p), callback_data=f"tch:pick:{p.id}")] for p in profiles]
     )
 
 
-def day_keyboard(teacher_id, day, first, last, page, pages):
+def day_keyboard(teacher_id, day, first, last, page, pages, *, contacts=True):
     def nav(target, p=0):
         return f"tch:day:{teacher_id}:{target.isoformat()}:{p}"
 
@@ -49,7 +59,8 @@ def day_keyboard(teacher_id, day, first, last, page, pages):
         if page + 1 < pages:
             pagination.append(Button("→", callback_data=nav(day, page + 1)))
         rows.append(pagination)
-    rows.append([Button("Контакты", callback_data=f"tch:contacts:{teacher_id}:0")])
+    if contacts:
+        rows.append([Button("Контакты", callback_data=f"tch:contacts:{teacher_id}:0")])
     return InlineKeyboardMarkup(rows)
 
 
